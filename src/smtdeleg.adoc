@@ -1,117 +1,351 @@
-[[intro]]
-== Introduction
+[[smtdeleg]]
+== "Smtdeleg" Machine Trigger Delegation Extension
 
-Sdtrig triggers allow both self-hosted and external debuggers to debug target software by transferring control to the debugger at points of interest.  However, Sdtrig CSRs are accessible only with M-mode privilege.  As a result, a debugger must have M-mode privilege, or be able to invoke M-mode, in order to access them.  
+=== Introduction
 
-For a self-hosted debugger with less than M-mode privilege, this requires an SBI (Supervisor Binary Interface).  This results in traps on all trigger accesses, which can add latency to critical context switch flows.
+Sdtrig triggers allow both self-hosted and external debuggers to debug target
+software by transferring control to the debugger at points of interest. However,
+Sdtrig CSRs are accessible only with M-mode privilege. As a result, a debugger
+must have M-mode privilege, or be able to invoke M-mode, in order to access
+them.
 
-For an external debugger, if Sdsec is implemented and the hart is configured such that Debug Mode has less than M-mode privilege, the debugger is unable to access triggers.  There is no SBI that can be called from Debug Mode.
+For a self-hosted debugger with less than M-mode privilege, this requires an SBI
+(Supervisor Binary Interface). This results in traps on all trigger accesses,
+which can add latency to critical context switch flows.
 
-The Smtdeleg extension provides a means for Sdtrig triggers to be accessed from S-mode and VS-mode, using the indirect CSR interface (Sscsrind).  It also defines a means to control S-mode and VS-mode access to triggers using the State Enable extensions (Smstateen/Ssstateen).  Sstcfg comprises the supervisor components of Smtdeleg.
+For an external debugger, if Sdsec is implemented and the hart is configured
+such that Debug Mode has less than M-mode privilege, the debugger is unable to
+access triggers. There is no SBI that can be called from Debug Mode.
 
-[[body]]
-== CSRs
+The Smtdeleg extension provides a means for Sdtrig triggers to be accessed from
+S-mode and VS-mode, using the indirect CSR interface (Sscsrind). It also defines
+a means to control S-mode and VS-mode access to triggers using the State Enable
+extensions (Smstateen/Ssstateen).
 
-=== Supervisor Trigger Select (`stselect`)
+[[sstcfg-scope]]
+=== Sstcfg Scope
 
-`stselect` provides read/write access to `tselect` from S-mode and VS-mode.
+Sstcfg comprises the supervisor-visible components of Smtdeleg. Specifically,
+Sstcfg includes:
 
-== Supervisor and Virtual Supervisor Trigger Access
+* The `stselect` CSR for supervisor trigger selection.
+* Trigger access behavior via `siselect`/`sireg*` and `vsiselect`/`vsireg*`.
+* The state access modifications applied when triggers are accessed through the
+  indirect interface.
 
-While `siselect` holds XXX, the `sireg*` registers provide supervisor read/write access to register state associated with the trigger selected in `tselect`, the same state accessed by M-mode CSRs `tdata*` and `tinfo`. The register mapping is shown below.
+Smtdeleg encompasses everything in Sstcfg, and additionally includes:
 
-.Indirect Trigger Register Mappings When `siselect` = XXX
+* The `mstateen0`.TR and `hstateen0`.TR bit definitions for access control.
+* The full machine-level specification of delegation behavior.
+* The `vstselect` CSR definition (visible to HS-mode and M-mode).
+
+=== CSRs
+
+==== Supervisor Trigger Select (`stselect`)
+
+[width="100%",cols="15%,12%,12%,15%,46%",options="header",]
+|===
+|*Number* |*Privilege* |*Width* |*Name* |*Description*
+|0x158 |SRW |XLEN |`stselect` |Supervisor trigger select
+|===
+
+`stselect` provides S-mode read/write access to the trigger selection index,
+equivalent to `tselect` for M-mode. `stselect` and `tselect` access the same
+underlying state: writing `stselect` updates the trigger index that `tselect`
+reads, and vice versa.
+
+`stselect` is WARL. Writing a value greater than or equal to the number of
+implemented triggers causes `stselect` to remain unchanged or clamp to the
+highest valid index (implementation-defined WARL behavior, consistent with
+`tselect`).
+
+==== Virtual Supervisor Trigger Select (`vstselect`)
+
+When the H extension is implemented, a corresponding `vstselect` CSR is defined:
+
+[width="100%",cols="15%,12%,12%,15%,46%",options="header",]
+|===
+|*Number* |*Privilege* |*Width* |*Name* |*Description*
+|0x258 |HRW |XLEN |`vstselect` |Virtual supervisor trigger select
+|===
+
+When V=1, accesses to `stselect` are redirected to `vstselect`. HS-mode and
+M-mode can directly access `vstselect` to configure trigger selection on behalf
+of VS-mode guests.
+
+[[trig-access-value]]
+=== Supervisor and Virtual Supervisor Trigger Access
+
+[NOTE]
+====
+The `siselect`/`vsiselect` value for trigger access is to be allocated from the
+Sscsrind select address space. The same value is used for `uiselect`/`vuiselect`
+trigger access defined by the Sutcfg extension. Throughout this document, this
+value is referred to as "the trigger access value."
+====
+
+While `siselect` holds the trigger access value, the `sireg*` registers provide
+supervisor read/write access to register state associated with the trigger
+selected by `stselect`, the same state accessed by M-mode CSRs `tdata*` and
+`tinfo`. The register mapping is shown below.
+
+.Indirect Trigger Register Mappings When `siselect` = trigger access value
 [width="70%",options="header"]
 |===
 | Indirect CSR | State Accessed
-| `sireg` | Same as `tdata1` 
-| `sireg2` | Same as `tdata2` 
-| `sireg3` | Same as `tdata3` 
-| `sireg4` | Same as `tinfo` 
+| `sireg`  | Same as `tdata1`
+| `sireg2` | Same as `tdata2`
+| `sireg3` | Same as `tdata3`
+| `sireg4` | Same as `tinfo` (read-only)
 |===
 
-[WARN]
+[NOTE]
 ====
-_There was much discussion of the best way to access counters in S-mode.  This method requires 1 new CSR (`stselect`), along with 1 `siselect` index._
+_There was much discussion of the best way to access triggers in S-mode. This
+method requires 1 new CSR (`stselect`), along with 1 `siselect` index._
 
-_Also proposed was to simply allocate a range of `siselect` values that serve to select the trigger, bypassing `tselect` when accessing trigger state through `sireg*`.  This adds no new CSRs, but artificially limits the number of triggers accessible in S-mode.  `tselect` supports up to 2^MXLEN^ triggers, while `siselect` would likely allocate only enough values to cover practical implementations (256?)._
+_Also proposed was to simply allocate a range of `siselect` values that serve to
+select the trigger, bypassing `tselect` when accessing trigger state through
+`sireg*`. This adds no new CSRs, but artificially limits the number of triggers
+accessible in S-mode. `tselect` supports up to 2^MXLEN^ triggers, while
+`siselect` would likely allocate only enough values to cover practical
+implementations (256?)._
 
 _Other approaches considered:_
 
-* _Define new `stdata[123]` and `stinfo` registers, which provide S-mode access to `tdata[123]` and `tinfo`.  Avoids dependence on Sscsrind altogether, but costs 4 more CSR addresses._
+* _Define new `stdata[123]` and `stinfo` registers, which provide S-mode access
+  to `tdata[123]` and `tinfo`. Avoids dependence on Sscsrind altogether, but
+  costs 4 more CSR addresses._
 
-* _Access `tselect` via `sireg5` instead of through a new `stselect` CSR (access to `tdata*` and `tinfo` is the same as spec'd above).  While saving a CSR, this approach would require `sireg5` to continue to access `tselect` while the other `sireg*` registers shift the state they acccess based on the `tselect` value.  This approach seems more awkward for implementation._
+* _Access `tselect` via `sireg5` instead of through a new `stselect` CSR (access
+  to `tdata*` and `tinfo` is the same as spec'd above). While saving a CSR, this
+  approach would require `sireg5` to continue to access `tselect` while the other
+  `sireg*` registers shift the state they access based on the `tselect` value.
+  This approach seems more awkward for implementation._
 ====
 
-Similarly, when `vsiselect` holds XXX, the `vsireg*` registers provide access to trigger register state in the same manner as described above for `sireg*`.
+Similarly, when `vsiselect` holds the trigger access value, the `vsireg*`
+registers provide access to trigger register state in the same manner as
+described above for `sireg*`, with VS-mode field modifications applied.
 
-=== Trigger State Access Modifications
+==== Trigger State Access Modifications
 
-`sireg*` and `vsireg*` provide access to a subset of the fields in the native trigger registers, and in some cases fields are relocated.  The field modifications that apply when trigger registers are accessed via `sireg*` or `vsireg*` are documented below.
+`sireg*` and `vsireg*` provide access to a subset of the fields in the native
+trigger registers, and in some cases fields are relocated. The field
+modifications that apply when trigger registers are accessed via `sireg*` or
+`vsireg*` are documented below.
 
 .Delegated Trigger CSR Field Modifications
 [options="header", cols="30%,30%,40%"]
 |===
 | Sdtrig Register(s) | `sireg*` Field Modifications | `vsireg*` Field Modifications
-| `mcontrol`, `mcontrol6`, `icount`, `etrigger`, `itrigger` 
 
-(accessed by `tdata1`) | M is read-only 0 
+| `mcontrol`, `mcontrol6`, `icount`, `etrigger`, `itrigger`
 
+(accessed by `sireg` / `vsireg`)
+| M is read-only 0 +
+VS and VU are read-only 0
+| M is read-only 0 +
+The S field maps to the underlying VS field in `tdata1` +
+The U field maps to the underlying VU field in `tdata1` +
 VS and VU are read-only 0
 
-| M is read-only 0
+| `textra32`, `textra64`
 
-S accesses `tdata1`.VS
-
-U accesses `tdata1`.VU
-
-VS and VU are read-only 0
-| `textra32`, `textra64` 
-
-(accessed by `tdata3`) | none | MHVALUE and MHSELECT are read-only 0
+(accessed by `sireg3` / `vsireg3`)
+| none
+| MHVALUE and MHSELECT are read-only 0
 |===
 
 [NOTE]
 ====
-_The bit positions for the M, S, U, VS, and VU fields referenced above vary based on the trigger type, specified by `tdata1`.TYPE.  See details in the RISC-V Debug Specification, Chapter 5.7._
+_The bit positions for the M, S, U, VS, and VU fields referenced above vary
+based on the trigger type, specified by `tdata1`.TYPE. See details in the
+RISC-V Debug Specification, Chapter 5.7._
 ====
 
 [NOTE]
 ====
-_A hypervisor enabling trigger match in VS-mode or VU-mode must be done through `vsiselect`/`vsireg*`.  This simplifies support for nested virtualization.  A nested hypervisor (running in VS-mode) that wishes to configure triggers to match in a true guest will attempt to access `vsiselect`/`vsireg*`, which will naturally trap to HS-mode, thereby allowing the L0 hypervisor (running in HS-mode) to emulate the desired behavior._
+_A hypervisor enabling trigger match in VS-mode or VU-mode must be done through
+`vsiselect`/`vsireg*`. This simplifies support for nested virtualization. A
+nested hypervisor (running in VS-mode) that wishes to configure triggers to
+match in a true guest will attempt to access `vsiselect`/`vsireg*`, which will
+naturally trap to HS-mode, thereby allowing the L0 hypervisor (running in
+HS-mode) to emulate the desired behavior._
 ====
 
-When `tdata1`.DMODE = 1 for the trigger with index _i_, the trigger is reserved for Debug Mode use.  In that case, when `tselect` holds _i_ and the hart is not in Debug Mode, `sireg` and `sireg[234]` are read-only 0 while `siselect` holds XXX, and `vsireg` and `vsireg[234]` are read-only 0 while `vsiselect` holds XXX.
+[NOTE]
+====
+_VS-mode believes it is S-mode due to virtualization. When VS-mode writes the
+S field through `vsireg`, hardware maps it to the underlying VS field in
+`tdata1`. Similarly, the U field maps to the underlying VU field. This ensures
+that a VS-mode OS can configure triggers for its own code (VS) and its
+applications (VU) without being aware of virtualization._
+====
 
-== Supervisor and Virtual Supervisor Trigger State Access Control
+==== DMODE Interaction
 
-While the privilege mode is M or S and `siselect` holds XXX, illegal instruction exceptions are raised for attempts to access `sireg5` or `sireg6`.  Similarly, while the privilege mode is M or S and `vsiselect` holds XXX, illegal instruction exceptions are raised for attempts to access `vsireg5`, or `vsireg6`.
+When `tdata1`.DMODE = 1 for the trigger selected by `stselect`, the trigger is
+reserved for Debug Mode use. In this case, `sireg` through `sireg4` are
+read-only 0 while `siselect` holds the trigger access value.
 
-While the privilege mode is VS and `vsiselect` holds XXX, virtual instruction exceptions are raised for attempts to access `sireg5` (really `vsireg5`) or `sireg6` (really `vsireg6`).
+Similarly, when `tdata1`.DMODE = 1 and V=1, `sireg` through `sireg4` (really
+`vsireg` through `vsireg4`) are read-only 0 while `vsiselect` holds the trigger
+access value.
 
-=== State Enable Access Control
+[NOTE]
+====
+_When `sireg` through `sireg4` all read as zero for a valid trigger index
+(one accepted by `stselect`), this indicates the trigger is reserved by
+Debug Mode (DMODE=1) and is not available for S-mode use. Software should
+try the next trigger index. This behavior is intentional: DMODE-reserved
+triggers are indistinguishable from unsupported trigger slots to prevent
+information leakage about Debug Mode configuration._
+====
 
-When Smstateen is implemented, the `mstateen0`.TR bit controls access to Sdtrig register state from privilege modes less privileged than M-mode.  When `mstateen0`.TR=1, accesses to Sdtrig register state behave as described in <<Supervisor and Virtual Supervisor Trigger Access>> above.  When `mstateen0`.TR=0 and the privilege mode is less privileged than M-mode, attempts to access `stselect`, `sireg` or `sireg[234]` while `siselect` holds XXX, or `vsireg` or `vsireg[234]` while `vsiselect` holds XXX, raise an illegal-instruction exception.
+=== Supervisor and Virtual Supervisor Trigger State Access Control
 
-If the H extension is implemented and `mstateen0`.TR=1, the `hstateen0`.TR bit controls access to Sdtrig state when V=1.  `hstateen0`.TR is read-only 0 when `mstateen0`.TR=0.
+While the privilege mode is M or S and `siselect` holds the trigger access
+value, illegal-instruction exceptions are raised for attempts to access `sireg5`
+or `sireg6`. Similarly, while the privilege mode is M or S and `vsiselect` holds
+the trigger access value, illegal-instruction exceptions are raised for attempts
+to access `vsireg5` or `vsireg6`.
 
-When `mstateen0`.TR=1 and `hstateen0`.TR=1, VS-mode accesses to supervisor TR state behave as described in <<Supervisor and Virtual Supervisor Trigger Access>> above.  When `mstateen0`.TR=1 and `hstateen0`.TR=0, attempts from VS-mode to access `stselect`, or `sireg` (really `vsireg`) or `sireg[234]` (really `vsireg[234]`) while `vsiselect` holds XXX, raise a virtual-instruction exception.
+While the privilege mode is VS and `vsiselect` holds the trigger access value,
+virtual-instruction exceptions are raised for attempts to access `sireg5`
+(really `vsireg5`) or `sireg6` (really `vsireg6`).
 
-The TR bit is bit YYY in `mstateen0` and `hstateen0`.
+==== State Enable Access Control
+
+When Smstateen is implemented, the `mstateen0`.TR bit controls access to Sdtrig
+register state from privilege modes less privileged than M-mode. When
+`mstateen0`.TR=1, accesses to Sdtrig register state behave as described in
+<<Supervisor and Virtual Supervisor Trigger Access>> above. When
+`mstateen0`.TR=0 and the privilege mode is less privileged than M-mode, attempts
+to access `stselect`, `sireg` through `sireg4` while `siselect` holds the
+trigger access value, or `vsireg` through `vsireg4` while `vsiselect` holds the
+trigger access value, raise an illegal-instruction exception.
+
+If the H extension is implemented and `mstateen0`.TR=1, the `hstateen0`.TR bit
+controls access to Sdtrig state when V=1. `hstateen0`.TR is read-only 0 when
+`mstateen0`.TR=0.
+
+When `mstateen0`.TR=1 and `hstateen0`.TR=1, VS-mode accesses to trigger state
+behave as described in <<Supervisor and Virtual Supervisor Trigger Access>>
+above. When `mstateen0`.TR=1 and `hstateen0`.TR=0, attempts from VS-mode to
+access `stselect` (really `vstselect`), or `sireg` through `sireg4` (really
+`vsireg` through `vsireg4`) while `vsiselect` holds the trigger access value,
+raise a virtual-instruction exception.
+
+The TR bit is bit 3 in `mstateen0` and `hstateen0`.
 
 [NOTE]
 [%unbreakable]
 ====
-_See the Sscsrind spec for how bit 60 in mstateen0 and hstateen0 can also restrict access to `sireg*`/`siselect` and `vsireg*`/`vsiselect` from privilege modes less privileged than M-mode._
+_See the Sscsrind spec for how bit 60 (CSRIND) in `mstateen0` and `hstateen0`
+can also restrict access to `sireg*`/`siselect` and `vsireg*`/`vsiselect` from
+privilege modes less privileged than M-mode. The CSRIND bit provides a blanket
+control over the entire indirect CSR infrastructure, while the TR bit provides
+trigger-specific access control._
 ====
 
-[WARN]
+[NOTE]
 ====
-_Utilizing Smstateen to control access to trigger state in S-mode and VS-mode results in an "all or none" delegation mechanism.  It is believed that this is sufficient, that software is not accustomed to exposing only select triggers to less privileged modes on other architectures._
+_Utilizing Smstateen to control access to trigger state in S-mode and VS-mode
+results in an "all or none" delegation mechanism. It is believed that this is
+sufficient, that software is not accustomed to exposing only select triggers to
+less privileged modes on other architectures._
 
-_If, in the future, there is a reason to support selective delegation, new `tdelegX` and `htdelegX` registers could be defined, such that each bit enables delegation of the associated trigger.  However, this would artificially limit the number of triggers that could be delegated._
+_If, in the future, there is a reason to support selective delegation, new
+`tdelegX` and `htdelegX` registers could be defined, such that each bit enables
+delegation of the associated trigger. However, this would artificially limit
+the number of triggers that could be delegated._
 ====
 
+=== tcontrol Interaction
 
+The `tcontrol` CSR is not accessible through the indirect interface. `tcontrol`
+remains M-mode only.
 
+When a delegated trigger fires in S-mode or VS-mode, the trap is taken through
+the normal privilege trap mechanism (`scause`/`stval` for S-mode,
+`vscause`/`vstval` for VS-mode). The behavior of `tcontrol` fields (such as
+`mpte` and `mte`) continues to be managed exclusively by M-mode firmware.
 
+[NOTE]
+====
+_M-mode firmware is responsible for configuring `tcontrol` appropriately before
+delegating triggers. If `tcontrol.mte` = 0, triggers are globally disabled and
+delegation has no effect regardless of the TR bits. M-mode should set
+`tcontrol.mte` = 1 and `tcontrol.mpte` appropriately when delegating triggers._
+====
+
+=== Debug Mode Access Path
+
+When Sdsec is implemented and restricts Debug Mode to S-mode privilege
+(`mdtcfg.SEDBGALW`=1, `mdtcfg.MEDBGALW`=0), an external debugger operating at
+S-mode privilege can access triggers through the `stselect` +
+`siselect`/`sireg*` interface defined by this extension, provided that
+`mstateen0`.TR=1.
+
+This is one of the primary motivations for Smtdeleg: without it, an external
+debugger restricted to S-mode privilege has no path to trigger state.
+
+[NOTE]
+====
+_For an external debugger restricted to U-mode privilege
+(`mdtcfg.UEDBGALW`=1, all higher bits 0), the Sutcfg extension provides the
+corresponding U-mode trigger access path via `utselect` + `uiselect`/`uireg*`._
+====
+
+=== Trigger Ownership Model
+
+Smtdeleg uses Smstateen bits for delegation control, resulting in an all-or-none
+model per privilege level. When `mstateen0`.TR=1, S-mode can access all triggers
+(subject to DMODE restrictions).
+
+DMODE takes priority over all delegation. When `tdata1`.DMODE=1:
+
+* M-mode access: only from Debug Mode.
+* S-mode/VS-mode access via `sireg*`/`vsireg*`: read-only 0.
+
+Higher-privilege software can always reconfigure triggers through its own
+interface, overriding any S-mode or VS-mode configuration. Software must manage
+trigger allocation cooperatively:
+
+* M-mode allocates triggers between its own use and S-mode delegation.
+* M-mode firmware sets `mstateen0`.TR=1 once at boot when it is prepared to
+  delegate triggers to S-mode.
+* HS-mode allocates triggers between hypervisor use and VS delegation.
+
+=== Dependencies
+
+Smtdeleg depends on the following extensions:
+
+* Sdtrig -- Base trigger extension defining trigger CSRs and types.
+* Sscsrind / Smcsrind -- Indirect CSR interface framework.
+* Smstateen / Ssstateen -- State enable framework for access control.
+* H extension (optional) -- Required for VS-mode trigger delegation and
+  `vstselect`.
+
+=== Summary of New State
+
+.New CSRs Introduced by Smtdeleg
+[cols="20%,15%,15%,50%", options="header"]
+|===
+| CSR | Address | Privilege | Notes
+
+| `stselect`  | 0x158 | SRW | Supervisor trigger select
+| `vstselect` | 0x258 | HRW | Virtual supervisor trigger select (H ext only)
+|===
+
+.New Smstateen Bits
+[cols="30%,20%,50%", options="header"]
+|===
+| Register | Bit | Purpose
+| `mstateen0` | 3 (TR) | Controls S-mode, VS-mode access to trigger state
+| `hstateen0` | 3 (TR) | Controls VS-mode access to trigger state when V=1
+|===
+
+NOTE: The `sstateen0`.TR bit is defined by the Sutcfg extension at the same bit
+position, providing U-mode and VU-mode trigger access control.

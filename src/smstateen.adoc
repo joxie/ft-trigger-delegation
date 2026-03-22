@@ -182,7 +182,10 @@ read-only).
 {bits: 1, name: 'C'},
 {bits: 1, name: 'FCSR'},
 {bits: 1, name: 'JVT'},
-{bits: 53, name: 'WPRI'},
+{bits: 1, name: 'TR'},
+{bits: 50, name: 'WPRI'},
+{bits: 1, name: 'CTR'},
+{bits: 1, name: 'SRMCFG'},
 {bits: 1, name: 'P1P13'},
 {bits: 1, name: 'CONTEXT'},
 {bits: 1, name: 'IMSIC'},
@@ -201,7 +204,10 @@ read-only).
 {bits: 1, name: 'C'},
 {bits: 1, name: 'FCSR'},
 {bits: 1, name: 'JVT'},
-{bits: 54, name: 'WPRI'},
+{bits: 1, name: 'TR'},
+{bits: 50, name: 'WPRI'},
+{bits: 1, name: 'CTR'},
+{bits: 2, name: 'WPRI'},
 {bits: 1, name: 'CONTEXT'},
 {bits: 1, name: 'IMSIC'},
 {bits: 1, name: 'AIA'},
@@ -219,14 +225,14 @@ read-only).
 {bits: 1, name: 'C'},
 {bits: 1, name: 'FCSR'},
 {bits: 1, name: 'JVT'},
-{bits: 29, name: 'WPRI'}
+{bits: 1, name: 'TR'},
+{bits: 28, name: 'WPRI'}
 ], config:{bits: 32, lanes: 2, hspace:1024}}
 ....
 
-The C bit controls access to any and all custom state. This bit is not custom
-state itself. The  C bit of these registers is not custom state itself; it is a
-standard field of a standard CSR, either `mstateen0`, `hstateen0`, or
-`sstateen0`.
+The C bit controls access to any and all custom state. The C bit of these
+registers is not custom state itself; it is a standard field of a standard CSR,
+either `mstateen0`, `hstateen0`, or `sstateen0`.
 
 [NOTE]
 ====
@@ -285,11 +291,20 @@ The CONTEXT bit in `mstateen0` controls access to the `scontext` and
 `hstateen0` controls access to the `scontext` CSR provided by the Sdtrig
 extension.
 
+The TR bit (bit 3) in `mstateen0` controls access to Sdtrig trigger state
+delegated by the Smtdeleg and Sutcfg extensions from privilege modes less
+privileged than M-mode. This includes access via `stselect`, `sireg*` (when `siselect` holds the
+trigger access value), `vsireg*` (when `vsiselect` holds the trigger access
+value), `utselect`, and `uireg*` (when `uiselect` holds the trigger access
+value). The TR bit in `hstateen0` controls access to delegated trigger state
+when V=1. The TR bit in `sstateen0` controls U-mode and VU-mode access to
+trigger state delegated by the Sutcfg extension.
+
 The P1P13 bit in `mstateen0` controls access to the `hedelegh` introduced by
 Privileged Specification Version 1.13.
 
-//The P1P14 bit in mstateen0 controls access to the srmcfg CSR introduced by
-//Privileged Specification Version 1.14.
+The SRMCFG bit in `mstateen0` controls access to the `srmcfg` CSR introduced by
+the Ssqosid extension.
 
 === Usage
 

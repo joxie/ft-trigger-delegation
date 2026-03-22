@@ -1,0 +1,409 @@
+[[sutcfg]]
+== "Sutcfg" User Trigger Configuration Extension
+
+=== Introduction
+
+Sutcfg provides U-mode and VU-mode access to Sdtrig triggers, using the
+user-level indirect CSR interface (Sucsrind). When S-mode is implemented,
+Sutcfg extends the Smtdeleg M-to-S delegation chain down to U-mode. On
+M+U-only systems, Sutcfg operates independently with `mstateen0`.TR providing
+direct M-to-U access control.
+
+Sutcfg comprises the user-visible components of the trigger delegation
+mechanism. It enables:
+
+* *Embedded U-mode applications (M+U systems)* to access hardware triggers
+  directly. On systems without S-mode, there is no OS layer to proxy trigger
+  access, making Sutcfg the only path to trigger state from U-mode.
+
+* *U-mode self-hosted debuggers (U/S/M systems)* to set hardware breakpoints
+  and watchpoints without trapping to S-mode, reducing context switch latency.
+
+* *VU-mode debuggers* inside a guest VM to access triggers without trapping
+  through VS-mode and HS-mode layers.
+
+* *Sdsec with U-mode Debug Access Privilege* — when `mdtcfg.UEDBGALW=1` and
+  all higher privilege bits are 0, an external debugger operating at U-mode
+  privilege can access triggers through the delegated U-mode interface.
+
+Sutcfg depends on Sucsrind for the U-mode indirect CSR infrastructure.
+When S-mode is implemented, Sutcfg builds on Smtdeleg/Sstcfg for M-to-S
+delegation; on M+U-only systems, this dependency does not apply.
+
+=== CSRs
+
+==== User Trigger Select (`utselect`)
+
+[width="100%",cols="15%,12%,12%,15%,46%",options="header",]
+|===
+|*Number* |*Privilege* |*Width* |*Name* |*Description*
+|0x058 |URW |XLEN |`utselect` |User trigger select
+|===
+
+`utselect` provides U-mode read/write access to the trigger selection index.
+`utselect` and `tselect` access the same underlying state: writing `utselect`
+updates the trigger index that `tselect` reads, and vice versa. When S-mode is
+implemented, `stselect` also accesses the same shared state.
+
+`utselect` is WARL. Writing a value greater than or equal to the number of
+implemented triggers causes `utselect` to remain unchanged or clamp to the
+highest valid index (implementation-defined WARL behavior, consistent with
+`tselect`).
+
+[NOTE]
+====
+_Software can determine the number of implemented triggers by writing increasing
+values to `utselect` and reading back; WARL behavior will prevent the value from
+exceeding the valid range. For each valid index, `uireg4` (mapping to `tinfo`)
+can be read to discover the supported trigger types. A `tinfo` value of 0
+indicates the trigger is not available at the current privilege level._
+====
+
+[NOTE]
+====
+_Because `utselect`, `stselect`, and `tselect` share the same underlying state,
+an interrupt or exception handler that accesses trigger state must save and
+restore `tselect` (equivalently `stselect`) as part of its context. Otherwise,
+returning to U-mode after a handler that modified `stselect` will cause
+subsequent U-mode trigger accesses via `uireg*` to operate on the wrong trigger.
+This requirement already exists in the Sdtrig model for `tselect`, but becomes
+more critical with U-mode as a participant in trigger configuration._
+====
+
+==== Virtual User Trigger Select (`vutselect`)
+
+When the H extension is implemented, a corresponding `vutselect` CSR is defined:
+
+[width="100%",cols="15%,12%,12%,15%,46%",options="header",]
+|===
+|*Number* |*Privilege* |*Width* |*Name* |*Description*
+|0x268 |HRW |XLEN |`vutselect` |Virtual user trigger select
+|===
+
+When V=1, accesses to `utselect` are redirected to `vutselect`. HS-mode and
+M-mode can directly access `vutselect` to configure trigger selection on behalf
+of VU-mode guests.
+
+=== User Trigger Access
+
+While `uiselect` holds the trigger access value (to be allocated from the
+indirect CSR select address space), the `uireg*` registers provide user-mode
+read/write access to the trigger state selected by `utselect`. When Smtdeleg is
+implemented, the same value is used for `siselect`/`vsiselect` trigger access.
+
+[NOTE]
+====
+_The trigger access value is a single `*iselect` value shared across all
+privilege levels: `siselect`, `vsiselect`, `uiselect`, and `vuiselect` all use
+the same value to select the trigger access mode. This value is defined jointly
+by Smtdeleg (for S/VS-level) and Sutcfg (for U/VU-level). On M+U-only systems
+without Smtdeleg, Sutcfg defines the value independently._
+====
+
+.Indirect Trigger Register Mappings When `uiselect` = trigger access value
+[width="70%",options="header"]
+|===
+| Indirect CSR | State Accessed
+| `uireg`  | Same as `tdata1`
+| `uireg2` | Same as `tdata2`
+| `uireg3` | Same as `tdata3`
+| `uireg4` | Same as `tinfo` (read-only; writes are ignored)
+|===
+
+While `uiselect` holds the trigger access value, attempts to access `uireg5` or
+`uireg6` raise an illegal-instruction exception.
+
+Similarly, when the H extension is implemented and `vuiselect` holds the same
+value, the `vuireg*` registers provide access to trigger register state in the
+same manner as described above for `uireg*`, with VU-mode field modifications
+applied.
+
+=== User Trigger State Access Modifications
+
+`uireg*` and `vuireg*` provide access to a restricted subset of the fields in
+the native trigger registers, as described below.
+
+==== U-mode Field Modifications (via `uireg*`)
+
+.U-mode Trigger CSR Field Modifications
+[options="header", cols="30%,35%,35%"]
+|===
+| Sdtrig Register(s) | `uireg*` Field Modifications | `vuireg*` Field Modifications
+
+| `mcontrol`, `mcontrol6`, `icount`, `etrigger`, `itrigger`
+
+(accessed by `uireg` / `vuireg`)
+| M is read-only 0 +
+S is read-only 0 +
+U is read/write +
+VS is read-only 0 +
+VU is read-only 0 +
+DMODE is read-only 0 +
+ACTION must be 0 (breakpoint exception); writes of other values are ignored
+| M is read-only 0 +
+S is read-only 0 +
+The U field maps to the underlying VU field in `tdata1` +
+VS is read-only 0 +
+VU is read-only 0 +
+DMODE is read-only 0 +
+ACTION must be 0 (breakpoint exception); writes of other values are ignored
+
+| `textra32`, `textra64`
+
+(accessed by `uireg3` / `vuireg3`)
+| MHVALUE and MHSELECT are read-only 0 +
+SVALUE and SSELECT are read-only 0
+| MHVALUE and MHSELECT are read-only 0 +
+SVALUE and SSELECT are read-only 0
+|===
+
+[NOTE]
+====
+_The bit positions for the M, S, U, VS, and VU fields referenced above vary
+based on the trigger type, specified by `tdata1`.TYPE. See details in the
+RISC-V Debug Specification, Chapter 5.7._
+====
+
+[NOTE]
+====
+_The `tdata1`.TYPE field is not listed above because its writability is governed
+by Sdtrig's existing WARL rules. If TYPE is writable, U-mode can change the
+trigger type, which changes the field layout of `tdata1`. Implementations that
+wish to restrict trigger types available to U-mode can make TYPE read-only or
+limit its legal values via WARL behavior._
+====
+
+[NOTE]
+====
+_U-mode can only configure triggers to match in U-mode. The DMODE field is
+read-only 0 because DMODE=1 requires Debug Mode to write, and DMODE=0 prevents
+ACTION=1 (enter Debug Mode). ACTION is restricted to 0 (breakpoint exception)
+because U-mode should not be able to cause Debug Mode entry or external trigger
+outputs._
+====
+
+[NOTE]
+====
+_VU-mode believes it is U-mode due to virtualization. When VU-mode writes the
+U field through `vuireg`, hardware maps it to the underlying VU field in
+`tdata1`. This is consistent with the VS-mode virtualization in Smtdeleg, where
+VS-mode's S field maps to the underlying VS field._
+====
+
+[NOTE]
+====
+_A hypervisor enabling trigger match in VU-mode must be done through
+`vuiselect`/`vuireg*`. This simplifies support for nested virtualization. A
+nested hypervisor (running in VS-mode) that wishes to configure triggers for a
+true guest VU-mode will attempt to access `vuiselect`/`vuireg*`, which will
+naturally trap to HS-mode, allowing the L0 hypervisor to emulate the desired
+behavior._
+====
+
+=== DMODE Interaction
+
+When `tdata1`.DMODE = 1 for the trigger selected by `utselect`, the trigger is
+reserved for Debug Mode use. In this case, `uireg` through `uireg4` are
+read-only 0 while `uiselect` holds the trigger access value.
+
+Similarly, when `tdata1`.DMODE = 1 and V=1, `uireg` through `uireg4` (really
+`vuireg` through `vuireg4`) are read-only 0 while `vuiselect` holds the trigger
+access value.
+
+[NOTE]
+====
+_When `uireg` through `uireg4` all read as zero for a valid trigger index
+(one accepted by `utselect`), this indicates the trigger is reserved by a
+higher privilege level (DMODE=1) and is not available for U-mode use.
+Software should try the next trigger index. This behavior is intentional:
+DMODE-reserved triggers are indistinguishable from unsupported trigger
+slots to prevent information leakage about Debug Mode configuration._
+====
+
+=== User Trigger State Access Control
+
+While the privilege mode is S, M, or U (when access is permitted) and
+`uiselect` holds the trigger access value, illegal-instruction exceptions are
+raised for attempts to access `uireg5` or `uireg6`. Similarly, while the
+privilege mode is M or HS and `vuiselect` holds the trigger access value,
+illegal-instruction exceptions are raised for attempts to access `vuireg5` or
+`vuireg6`.
+
+While V=1 and the privilege mode is VS or VU (when access is permitted) and
+`vuiselect` holds the trigger access value, virtual-instruction exceptions are
+raised for attempts to access `uireg5` (really `vuireg5`) or `uireg6` (really
+`vuireg6`).
+
+==== State Enable Access Control
+
+When Smstateen is implemented and S-mode is present, the `sstateen0`.TR bit
+controls U-mode access to trigger state through the Sucsrind interface. The TR
+bit position in `sstateen0` is the same as the TR bit defined by Smtdeleg in
+`mstateen0` and `hstateen0`.
+
+When S-mode is not implemented, `sstateen0` does not exist. In this case,
+`mstateen0`.TR alone controls U-mode access to trigger state. When
+`mstateen0`.TR=1, U-mode can access `utselect` and `uireg*`. When
+`mstateen0`.TR=0, attempts from U-mode raise an illegal-instruction exception.
+
+When Smstateen is not implemented, all trigger state added by Sutcfg is
+accessible to U-mode as defined by this extension, without access control
+gating.
+
+When `mstateen0`.TR=1 and `sstateen0`.TR=1, U-mode accesses to `utselect`, and
+to `uireg*` while `uiselect` holds the trigger access value, behave as
+described in <<User Trigger Access>> and <<User Trigger State Access
+Modifications>> above.
+
+When `mstateen0`.TR=1 and `sstateen0`.TR=0, attempts from U-mode to access
+`utselect`, or `uireg*` while `uiselect` holds the trigger access value, raise
+an illegal-instruction exception.
+
+When `mstateen0`.TR=0, `sstateen0`.TR is read-only 0.
+
+===== VU-mode Access Control
+
+VU-mode access to trigger state is controlled by the virtual `sstateen0`.TR
+(i.e., the `sstateen0`.TR seen by VS-mode when V=1).
+
+The full access control chain for VU-mode:
+
+. `mstateen0`.TR must be 1 (otherwise all trigger delegation is disabled).
+. `hstateen0`.TR must be 1 (otherwise VS/VU trigger access raises a
+  virtual-instruction exception).
+. Virtual `sstateen0`.TR must be 1 (controlled by VS-mode; when 0, VU-mode
+  access raises an illegal-instruction exception from VU-mode's perspective,
+  which manifests as a virtual-instruction exception to HS-mode).
+
+This mirrors the existing Smstateen hierarchy: M controls S/U via `mstateen0`,
+HS controls VS/VU via `hstateen0`, S (or VS) controls U (or VU) via `sstateen0`.
+
+.Complete Trigger Delegation Access Control Matrix
+[cols="15%,30%,55%", options="header"]
+|===
+| Mode | Controlling Bits | Behavior
+
+| S/HS-mode
+| `mstateen0`.TR
+| When 0: illegal-instruction on trigger CSR access. +
+When 1: access via `stselect` + `siselect`/`sireg*`.
+
+| VS-mode
+| `mstateen0`.TR, `hstateen0`.TR
+| When `hstateen0`.TR=0: virtual-instruction exception. +
+When both 1: access via `vsiselect`/`vsireg*`.
+
+| U-mode
+| `mstateen0`.TR, `sstateen0`.TR
+| When `sstateen0`.TR=0: illegal-instruction exception. +
+When both 1: access via `utselect` + `uiselect`/`uireg*`.
+
+| VU-mode
+| `mstateen0`.TR, `hstateen0`.TR, virtual `sstateen0`.TR
+| All three must be 1 for access. +
+If `hstateen0`.TR=0: virtual-instruction exception. +
+If virtual `sstateen0`.TR=0: virtual-instruction exception. +
+When all 1: access via `vutselect` + `vuiselect`/`vuireg*`.
+|===
+
+[NOTE]
+====
+_On M+U-only systems without S-mode, only the U-mode row applies with
+`mstateen0`.TR as the sole controlling bit; `sstateen0`.TR does not exist. The
+S/HS-mode, VS-mode, and VU-mode rows do not apply. When Smstateen is not
+implemented, trigger state is accessible to U-mode without gating._
+====
+
+[NOTE]
+[%unbreakable]
+====
+_See the Sscsrind/Sucsrind spec for how bit 60 (CSRIND) in `mstateen0` and
+`hstateen0` can also restrict access to `uireg*`/`uiselect` and
+`vuireg*`/`vuiselect` from privilege modes less privileged than M-mode. The
+CSRIND bit provides a blanket control over the entire indirect CSR
+infrastructure, while the TR bit provides trigger-specific access control._
+====
+
+=== Trigger Ownership Model
+
+Consistent with Smtdeleg's design, Sutcfg uses Smstateen bits for delegation
+control, resulting in an all-or-none model per privilege level. When
+`sstateen0`.TR=1, U-mode can access all triggers (subject to DMODE
+restrictions).
+
+DMODE takes priority over all delegation. When `tdata1`.DMODE=1:
+
+* M-mode access: only from Debug Mode.
+* S-mode/VS-mode access via `sireg*`/`vsireg*`: read-only 0.
+* U-mode/VU-mode access via `uireg*`/`vuireg*`: read-only 0.
+
+[NOTE]
+====
+_When Sdsec is implemented with `mdbgen`=0, M-mode can also access DMODE=1
+triggers outside Debug Mode. See the Sdsec specification for details._
+====
+
+Higher-privilege software can always reconfigure triggers through its own
+interface, overriding any U-mode or VU-mode configuration. Software must manage
+trigger allocation cooperatively:
+
+* M-mode allocates triggers between its own use and S-mode delegation.
+* S-mode allocates triggers between OS use and U-mode delegation.
+* HS-mode allocates triggers between hypervisor use and VS/VU delegation.
+
+[NOTE]
+====
+_An OS that does not trust user-mode software should save its own trigger
+configuration before entering U-mode with `sstateen0`.TR=1, and restore it
+afterward. Because the all-or-none model grants U-mode access to every
+non-DMODE trigger, an untrusted process could corrupt OS breakpoints or exhaust
+trigger resources. Alternatively, the OS may clear `sstateen0`.TR during
+execution of untrusted code and set it only for processes that require trigger
+access._
+====
+
+[NOTE]
+====
+_When context-switching trigger state, an OS must use its own S-mode interface
+(`stselect` + `siselect`/`sireg*`), not the U-mode interface (`uireg*`). The
+U-mode and VU-mode interfaces present a filtered view of trigger registers
+(M, S, VS, VU fields read as 0), so saving via `uireg*` would lose
+higher-privilege field values. The same applies to hypervisors: use
+`vstselect`/`vsireg*` rather than `vuireg*` for full-fidelity trigger saves._
+====
+
+=== Dependencies
+
+Sutcfg depends on the following extensions:
+
+* Sdtrig — Base trigger extension defining trigger CSRs and types.
+* Sucsrind — User-mode indirect CSR interface (`uiselect`/`uireg*`).
+* Smtdeleg/Sstcfg (required when S-mode is implemented) — M-to-S/VS trigger
+  delegation. Not required on M+U-only systems where `mstateen0`.TR provides
+  direct M-to-U access control.
+* Smstateen/Ssstateen (optional) — State enable framework for access control.
+  When not implemented, trigger state is accessible to U-mode without gating.
+* H extension (optional) — Required for VU-mode trigger delegation.
+
+=== Summary of New State
+
+.New CSRs Introduced by Sutcfg
+[cols="20%,15%,15%,50%", options="header"]
+|===
+| CSR | Address | Privilege | Notes
+
+| `utselect`  | 0x058 | URW | User trigger select
+| `vutselect` | 0x268 | HRW | Virtual user trigger select (H ext only)
+|===
+
+.New Smstateen Bits
+[cols="30%,20%,50%", options="header"]
+|===
+| Register | Bit | Purpose
+| `sstateen0` | 3 (TR) | Controls U-mode / VU-mode access to trigger state
+|===
+
+NOTE: `mstateen0`.TR and `hstateen0`.TR are defined by Smtdeleg when S-mode is
+implemented. On M+U-only systems, `mstateen0`.TR is defined by Sutcfg directly.
+Sutcfg adds the `sstateen0`.TR bit at the same bit position when S-mode is
+present.
