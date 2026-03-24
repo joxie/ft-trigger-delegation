@@ -96,60 +96,12 @@ typically for state that can be delegated from Supervisor-level to User-level.
 
 The widths of `uiselect` and `uireg*` are always the current XLEN.
 
-=== Virtual User Indirect CSRs
+=== Virtualization
 
-[width="100%",cols="15%,12%,12%,15%,46%",options="header",]
-|===
-|*Number* |*Privilege* |*Width* |*Name* |*Description*
-|0x260 |HRW |XLEN |`vuiselect` |Virtual user indirect register select
-|0x261 |HRW |XLEN |`vuireg`  |Virtual user indirect register alias
-|0x262 |HRW |XLEN |`vuireg2` |Virtual user indirect register alias 2
-|0x263 |HRW |XLEN |`vuireg3` |Virtual user indirect register alias 3
-|0x265 |HRW |XLEN |`vuireg4` |Virtual user indirect register alias 4
-|0x266 |HRW |XLEN |`vuireg5` |Virtual user indirect register alias 5
-|0x267 |HRW |XLEN |`vuireg6` |Virtual user indirect register alias 6
-|===
+Sucsrind does not define separate virtual-user `vu*` indirect CSRs.
 
-The CSRs in the table above are required if the hypervisor extension is
-implemented together with Sucsrind. These VU CSRs substitute for the
-corresponding user CSRs when V=1 (VS-mode and VU-mode).
-
-When V=1, hart accesses to `uiselect` and `uireg*` are redirected to
-`vuiselect` and `vuireg*`, respectively. This is analogous to how accesses to
-`siselect` and `sireg*` are redirected to `vsiselect` and `vsireg*` when V=1
-under Sscsrind.
-
-The `vuiselect` register will support the value range 0..0xFFF at a minimum.
-It is recommended that `vuiselect` and `uiselect` be implemented with the same
-number of bits to avoid creation of a virtualization hole.
-
-Values of `vuiselect` with the most-significant bit set (bit XLEN - 1 = 1) are
-designated only for custom use. Values of `vuiselect` with the most-significant
-bit clear are designated only for standard use. If XLEN is changed, the
-most-significant bit of `vuiselect` moves to the new position, retaining its
-value from before.
-
-The behavior upon accessing `vuireg*` from M-mode or HS-mode, or accessing
-`uireg*` (really `vuireg*`) from VS-mode or VU-mode, while `vuiselect` holds a
-value that is not implemented, is UNSPECIFIED.
-
-[NOTE]
-====
-It is recommended that implementations raise an illegal-instruction exception
-for such accesses, to facilitate possible emulation (by M-mode or HS-mode).
-====
-
-Otherwise, while `vuiselect` holds a number in a standard-defined and
-implemented range, attempts to access `vuireg*` from a sufficiently privileged
-mode, or to access `uireg*` (really `vuireg*`) from VS-mode or VU-mode, result
-in specific behavior defined by the extension to which the `vuiselect` value is
-allocated.
-
-A virtual-instruction exception is raised for attempts from VS-mode or VU-mode
-to directly access `vuiselect` or `vuireg*`.
-
-Like `uiselect` and `uireg*`, the widths of `vuiselect` and `vuireg*` are
-always the current XLEN.
+When V=1, accesses from VS-mode or VU-mode to `uiselect` and `uireg*` use the
+same CSR interface and semantics as U-mode accesses but applied to VU-mode. Higher privilege modes are expected to swap the content of these registers as needed.
 
 === Access control by the state-enable CSRs
 
@@ -161,12 +113,9 @@ already controls under Sscsrind. When `mstateen0`[60]=0, an attempt to access
 results in an illegal-instruction exception.
 
 If the hypervisor extension is implemented, `hstateen0`[60] (CSRIND) also
-controls access to `uiselect` and `uireg*` (really `vuiselect` and `vuireg*`),
-which is the state potentially accessible to a virtual machine executing in
-VS-mode or VU-mode. When `hstateen0`[60]=0 and `mstateen0`[60]=1, all attempts
-from VS-mode or VU-mode to access `uiselect` or `uireg*` raise a
-virtual-instruction exception, not an illegal-instruction exception, regardless
-of the value of `vuiselect` or any other mstateen bit.
+controls accesses from VS-mode or VU-mode to `uiselect` and `uireg*`. When
+`hstateen0`[60]=0 and `mstateen0`[60]=1, all attempts from VS-mode or VU-mode
+to access `uiselect` or `uireg*` raise a virtual-instruction exception.
 
 [NOTE]
 ====
@@ -182,8 +131,8 @@ registers accessed through `uireg*`.
 Sucsrind depends on the following extensions:
 
 * Sscsrind/Smcsrind — Indirect CSR access framework
-* S-mode (optional) — Required for `sstateen0` access control. On M+U-only
-  systems without S-mode, `mstateen0` alone controls U-mode access to
+* S-mode (optional) — Required for `sstateen0` access control. In
+  implementations without S-mode, `mstateen0` alone controls U-mode access to
   `uiselect`/`uireg*`. When Smstateen is not implemented, all indirect CSR
   state is accessible as defined by this extension.
-* H extension (optional) — Required for `vuiselect`/`vuireg*` and VU-mode support
+* H extension (optional) — Required for VS/VU-mode virtualization support
